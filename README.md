@@ -1,0 +1,2 @@
+# poloha-log-trasa-5565f6h5g6ef4d6gj5d6h56f5k6hj5sf6dg5fgdg
+e56g56 w5e6r5b 56665v6s5a6b5565e9r656qr w6qefkhviqeoi uáščejvhá h
