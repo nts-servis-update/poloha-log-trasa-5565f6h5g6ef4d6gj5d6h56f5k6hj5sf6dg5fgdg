@@ -1,0 +1,1491 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Logistické sledování polohy</title>
+
+  <!-- MapLibre GL JS v4 (funguje spolehlivě na file:// i https://, bez API klíče) -->
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+
+  <!-- Firebase Compat SDK (funguje i při lokálním otevření bez lokálního serveru) -->
+  <script src="https://www.gstatic.com/firebasejs/10.9.0/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.9.0/firebase-database-compat.js"></script>
+
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: #1e293b;
+      --surface-light: #ffffff;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --border: #e2e8f0;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --danger: #dc2626;
+      --danger-hover: #b91c1c;
+      --success: #16a34a;
+      --warning: #d97706;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100vh;
+      height: 100dvh;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #f1f5f9;
+      color: var(--text);
+    }
+
+    .app-shell {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Horní lišta */
+    .top-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: calc(10px + env(safe-area-inset-top)) 14px 10px 14px;
+      background: var(--bg);
+      color: #fff;
+      z-index: 20;
+      flex-shrink: 0;
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+    }
+
+    .status-group {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .status-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #94a3b8;
+      flex-shrink: 0;
+    }
+
+    .status-dot.live {
+      background: #22c55e;
+      box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7);
+      animation: pulse-green 1.8s infinite;
+    }
+
+    .status-dot.searching {
+      background: #f59e0b;
+      animation: pulse-amber 1.4s infinite;
+    }
+
+    .status-dot.ended {
+      background: #ef4444;
+    }
+
+    @keyframes pulse-green {
+      0% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+    }
+
+    @keyframes pulse-amber {
+      0% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0); }
+    }
+
+    .status-text {
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .timer-badge {
+      font-size: 12px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.12);
+      color: #e2e8f0;
+      padding: 5px 10px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Hlavní plocha */
+    .main-area {
+      position: relative;
+      flex: 1;
+      width: 100%;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    #map {
+      width: 100%;
+      height: 100%;
+    }
+
+    /* Banner při prohlížení historického záznamu */
+    .history-banner {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      right: 54px;
+      z-index: 15;
+      background: rgba(15, 23, 42, 0.92);
+      color: #fff;
+      padding: 10px 12px;
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+      backdrop-filter: blur(6px);
+    }
+
+    .history-banner-info {
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .history-banner-info strong {
+      display: block;
+      color: #93c5fd;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .btn-small {
+      border: none;
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .btn-small:hover {
+      background: var(--primary-hover);
+    }
+
+    /* Plovoucí tlačítko pro vycentrování na aktuální polohu */
+    .recenter-btn {
+      position: absolute;
+      right: 12px;
+      bottom: 34px;
+      z-index: 14;
+      width: 46px;
+      height: 46px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--primary);
+      box-shadow: 0 3px 12px rgba(0, 0, 0, 0.2);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 20px;
+      transition: transform 0.15s, background 0.15s;
+    }
+
+    .recenter-btn.following {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary);
+    }
+
+    .recenter-btn:active {
+      transform: scale(0.94);
+    }
+
+    /* Spodní akční lišta */
+    .bottom-bar {
+      display: flex;
+      gap: 10px;
+      padding: 10px 12px calc(10px + env(safe-area-inset-bottom)) 12px;
+      background: #fff;
+      border-top: 1px solid var(--border);
+      z-index: 20;
+      flex-shrink: 0;
+    }
+
+    .btn {
+      flex: 1;
+      border: none;
+      border-radius: 10px;
+      padding: 13px 12px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background 0.15s, transform 0.1s;
+      text-align: center;
+      line-height: 1.2;
+    }
+
+    .btn:active {
+      transform: scale(0.98);
+    }
+
+    .btn-primary {
+      background: var(--primary);
+      color: #fff;
+    }
+
+    .btn-primary:hover {
+      background: var(--primary-hover);
+    }
+
+    .btn-danger {
+      background: var(--danger);
+      color: #fff;
+    }
+
+    .btn-danger:hover {
+      background: var(--danger-hover);
+    }
+
+    .btn-secondary {
+      background: #e2e8f0;
+      color: var(--text);
+    }
+
+    .btn-secondary:hover {
+      background: #cbd5e1;
+    }
+
+    /* Obrazovka po dokončení trasy */
+    .completed-screen {
+      position: absolute;
+      inset: 0;
+      z-index: 16;
+      background: linear-gradient(180deg, #f8fafc 0%, #e2e8f0 100%);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+
+    .completed-card {
+      width: 100%;
+      max-width: 440px;
+      background: #fff;
+      border-radius: 18px;
+      padding: 28px 22px;
+      text-align: center;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+      border: 1px solid var(--border);
+    }
+
+    .completed-icon {
+      width: 64px;
+      height: 64px;
+      margin: 0 auto 16px auto;
+      border-radius: 50%;
+      background: #dcfce7;
+      color: var(--success);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 32px;
+      font-weight: 700;
+    }
+
+    .completed-card h1 {
+      font-size: 21px;
+      margin-bottom: 10px;
+      color: var(--text);
+    }
+
+    .completed-card p {
+      font-size: 14px;
+      line-height: 1.55;
+      color: var(--text-muted);
+      margin-bottom: 14px;
+    }
+
+    .completed-meta {
+      display: inline-block;
+      background: #f1f5f9;
+      color: #334155;
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      margin-bottom: 20px;
+    }
+
+    /* Boční / spodní panel Historie */
+    .drawer-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.5);
+      z-index: 40;
+      display: flex;
+      justify-content: flex-end;
+      backdrop-filter: blur(2px);
+    }
+
+    .drawer {
+      width: 100%;
+      max-width: 420px;
+      height: 100%;
+      background: #fff;
+      display: flex;
+      flex-direction: column;
+      box-shadow: -6px 0 24px rgba(0, 0, 0, 0.2);
+    }
+
+    .drawer-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: calc(14px + env(safe-area-inset-top)) 16px 14px 16px;
+      border-bottom: 1px solid var(--border);
+      background: #f8fafc;
+    }
+
+    .drawer-header h2 {
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .drawer-header-actions {
+      display: flex;
+      gap: 8px;
+    }
+
+    .icon-btn {
+      width: 36px;
+      height: 36px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #fff;
+      cursor: pointer;
+      font-size: 16px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .icon-btn:hover {
+      background: #f1f5f9;
+    }
+
+    .drawer-toolbar {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #fff;
+    }
+
+    .drawer-count {
+      font-size: 13px;
+      color: var(--text-muted);
+      font-weight: 500;
+    }
+
+    .history-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px calc(16px + env(safe-area-inset-bottom)) 12px;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .history-item {
+      width: 100%;
+      text-align: left;
+      background: #fff;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px 14px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .history-item:hover {
+      border-color: var(--primary);
+      background: #eff6ff;
+    }
+
+    .history-item.active {
+      border-color: var(--primary);
+      background: #dbeafe;
+    }
+
+    .history-datetime {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .history-date {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .history-time {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--primary);
+    }
+
+    .history-coords {
+      font-size: 11px;
+      color: var(--text-muted);
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .empty-state {
+      text-align: center;
+      padding: 40px 16px;
+      color: var(--text-muted);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    /* Modální potvrzovací okno */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.6);
+      z-index: 50;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      backdrop-filter: blur(3px);
+    }
+
+    .modal-card {
+      width: 100%;
+      max-width: 400px;
+      background: #fff;
+      border-radius: 16px;
+      padding: 22px 20px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28);
+    }
+
+    .modal-card h3 {
+      font-size: 18px;
+      margin-bottom: 10px;
+      color: var(--danger);
+    }
+
+    .modal-card p {
+      font-size: 15px;
+      line-height: 1.5;
+      color: var(--text);
+      margin-bottom: 20px;
+    }
+
+    .modal-actions {
+      display: flex;
+      gap: 10px;
+    }
+
+    /* Úvodní načítací obrazovka */
+    .loading-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: #0f172a;
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      padding: 20px;
+      text-align: center;
+    }
+
+    .spinner {
+      width: 38px;
+      height: 38px;
+      border: 4px solid rgba(255, 255, 255, 0.2);
+      border-top-color: #38bdf8;
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Toast notifikace */
+    .toast {
+      position: fixed;
+      top: calc(64px + env(safe-area-inset-top));
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 55;
+      background: rgba(15, 23, 42, 0.94);
+      color: #fff;
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 500;
+      max-width: 92vw;
+      text-align: center;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
+      pointer-events: none;
+    }
+
+    .toast.error {
+      background: #b91c1c;
+    }
+
+    /* Marker živé polohy */
+    .live-marker {
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #2563eb;
+      border: 3px solid #ffffff;
+      box-shadow: 0 0 0 4px rgba(37, 99, 235, 0.35), 0 2px 6px rgba(0, 0, 0, 0.4);
+    }
+
+    /* Marker historické polohy */
+    .history-marker {
+      width: 22px;
+      height: 22px;
+      border-radius: 50% 50% 50% 0;
+      background: #dc2626;
+      border: 3px solid #ffffff;
+      transform: rotate(-45deg);
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+      cursor: pointer;
+    }
+
+    .maplibregl-popup-content {
+      border-radius: 10px !important;
+      padding: 10px 14px !important;
+      font-family: inherit !important;
+      font-size: 13px !important;
+      line-height: 1.45 !important;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22) !important;
+    }
+
+    .hidden {
+      display: none !important;
+    }
+
+    /* Přizpůsobení pro nejmenší mobilní displeje (< 380px) */
+    @media (max-width: 380px) {
+      .status-text { font-size: 13px; }
+      .timer-badge { font-size: 11px; padding: 4px 8px; }
+      .btn { font-size: 13px; padding: 11px 8px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Úvodní načítání stavu z Firebase -->
+  <div id="loadingOverlay" class="loading-overlay">
+    <div class="spinner"></div>
+    <div>Připojuji k databázi a kontroluji stav trasy…</div>
+  </div>
+
+  <!-- Toast hlášení -->
+  <div id="toast" class="toast hidden"></div>
+
+  <div class="app-shell">
+    <!-- Horní informační lišta -->
+    <header class="top-bar">
+      <div class="status-group">
+        <span id="statusDot" class="status-dot searching"></span>
+        <span id="statusText" class="status-text">Vyhledávám GPS…</span>
+      </div>
+      <div id="timerBadge" class="timer-badge">Další zápis: 01:30</div>
+    </header>
+
+    <!-- Hlavní oblast: mapa nebo obrazovka ukončené trasy -->
+    <main class="main-area">
+      <div id="map"></div>
+
+      <!-- Banner při zobrazení historického bodu / trasy -->
+      <div id="historyBanner" class="history-banner hidden">
+        <div class="history-banner-info">
+          <strong id="historyBannerTitle">Historický záznam</strong>
+          <span id="historyBannerDetail"></span>
+        </div>
+        <button id="exitHistoryMapBtn" class="btn-small" type="button">Zpět na živou polohu</button>
+      </div>
+
+      <!-- Tlačítko pro návrat kamery na aktuální polohu -->
+      <button id="recenterBtn" class="recenter-btn following hidden" type="button" title="Vycentrovat na aktuální polohu" aria-label="Vycentrovat na aktuální polohu">
+        ◎
+      </button>
+
+      <!-- Obrazovka po dokončení logistické trasy -->
+      <section id="completedScreen" class="completed-screen hidden">
+        <div class="completed-card">
+          <div class="completed-icon">✓</div>
+          <h1>Zásilky doručeny ✅</h1>
+          <p>
+            Logistická trasa byla označena jako dokončená a zásilky byly doručeny.
+            Živé sledování polohy a ukládání nových záznamů do databáze jsou pro tuto trasu vypnuty. Můžete se ale podívat na historii lokace během doručení, kterou zachovávame.
+          </p>
+          <div id="completedTimeInfo" class="completed-meta"></div>
+          <button id="completedHistoryBtn" class="btn btn-primary" type="button" style="width: 100%;">
+            Otevřít historii lokace doručení
+          </button>
+        </div>
+      </section>
+    </main>
+
+    <!-- Spodní lišta tlačítek -->
+    <footer id="bottomBar" class="bottom-bar">
+      <button id="openHistoryBtn" class="btn btn-primary" type="button">
+        Historie
+      </button>
+      <button id="finishRouteBtn" class="btn btn-danger" type="button">
+        Logistická trasa dokončena
+      </button>
+    </footer>
+  </div>
+
+  <!-- Panel Historie -->
+  <div id="historyDrawerBackdrop" class="drawer-backdrop hidden">
+    <aside class="drawer" role="dialog" aria-label="Historie polohy">
+      <div class="drawer-header">
+        <h2>Historie lokace doručení</h2>
+        <div class="drawer-header-actions">
+          <button id="refreshHistoryBtn" class="icon-btn" type="button" title="Aktualizovat">↻</button>
+          <button id="closeHistoryBtn" class="icon-btn" type="button" title="Zavřít">✕</button>
+        </div>
+      </div>
+      <div class="drawer-toolbar">
+        <span id="historyCount" class="drawer-count">Načítám…</span>
+        <button id="showFullRouteBtn" class="btn-small hidden" type="button">Zobrazit celou trasu</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </aside>
+  </div>
+
+  <!-- Potvrzovací dialog dokončení trasy -->
+  <div id="confirmModalBackdrop" class="modal-backdrop hidden">
+    <div class="modal-card" role="alertdialog" aria-modal="true">
+      <h3>Potvrzení dokončení trasy</h3>
+      <p>Opravdu byla logistická trasa dokončena a zásilky doručeny? Poté se nebude evidovat další mapový status!</p>
+      <div class="modal-actions">
+        <button id="cancelFinishBtn" class="btn btn-secondary" type="button">Zrušit</button>
+        <button id="confirmFinishBtn" class="btn btn-danger" type="button">Ano, dokončit</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================
+    // 1. KONFIGURACE FIREBASE REALTIME DATABASE
+    // =========================================================
+    const firebaseConfig = {
+      apiKey: "AIzaSyAyMjwcYOI-p1Dc5eM2PWuPMiY2J9JeGyM",
+      authDomain: "mapa2212.firebaseapp.com",
+      databaseURL: "https://mapa2212-default-rtdb.europe-west1.firebasedatabase.app",
+      projectId: "mapa2212",
+      storageBucket: "mapa2212.firebasestorage.app",
+      messagingSenderId: "168585636505",
+      appId: "1:168585636505:web:01cf9ad1af5123720f2608"
+    };
+
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+
+    // =========================================================
+    // 2. KONSTANTY A STAV APLIKACE
+    // =========================================================
+    const RECORD_INTERVAL_MS = 90 * 1000; // Přesně 1,5 minuty (1 min 30 s)
+    const MAP_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty";
+
+    let map = null;
+    let mapLoaded = false;
+    let pendingMapActions = [];
+
+    let isRouteCompleted = false;
+    let completedAtTimestamp = null;
+
+    let watchId = null;
+    let timerIntervalId = null;
+    let wakeLock = null;
+
+    let latestPosition = null; // { lat, lng, acc, t }
+    let nextSaveAt = null;
+    let isSaving = false;
+
+    let viewMode = "live"; // "live" | "history"
+    let followUser = true;
+    let firstFixCentered = false;
+
+    let liveMarker = null;
+    let historyMarker = null;
+    let historyPopup = null;
+    let cachedHistory = [];
+    let selectedHistoryId = null;
+
+    // DOM prvky
+    const loadingOverlay = document.getElementById("loadingOverlay");
+    const toastEl = document.getElementById("toast");
+    const statusDot = document.getElementById("statusDot");
+    const statusText = document.getElementById("statusText");
+    const timerBadge = document.getElementById("timerBadge");
+    const historyBanner = document.getElementById("historyBanner");
+    const historyBannerTitle = document.getElementById("historyBannerTitle");
+    const historyBannerDetail = document.getElementById("historyBannerDetail");
+    const exitHistoryMapBtn = document.getElementById("exitHistoryMapBtn");
+    const recenterBtn = document.getElementById("recenterBtn");
+    const completedScreen = document.getElementById("completedScreen");
+    const completedTimeInfo = document.getElementById("completedTimeInfo");
+    const completedHistoryBtn = document.getElementById("completedHistoryBtn");
+    const bottomBar = document.getElementById("bottomBar");
+    const openHistoryBtn = document.getElementById("openHistoryBtn");
+    const finishRouteBtn = document.getElementById("finishRouteBtn");
+    const historyDrawerBackdrop = document.getElementById("historyDrawerBackdrop");
+    const refreshHistoryBtn = document.getElementById("refreshHistoryBtn");
+    const closeHistoryBtn = document.getElementById("closeHistoryBtn");
+    const historyCount = document.getElementById("historyCount");
+    const showFullRouteBtn = document.getElementById("showFullRouteBtn");
+    const historyList = document.getElementById("historyList");
+    const confirmModalBackdrop = document.getElementById("confirmModalBackdrop");
+    const cancelFinishBtn = document.getElementById("cancelFinishBtn");
+    const confirmFinishBtn = document.getElementById("confirmFinishBtn");
+
+    // =========================================================
+    // 3. POMOCNÉ FUNKCE (DATUM, ČAS, TOAST, KRUH PŘESNOSTI)
+    // =========================================================
+    function formatDateCZ(ts) {
+      const d = new Date(ts);
+      const day = String(d.getDate()).padStart(2, "0");
+      const month = String(d.getMonth() + 1).padStart(2, "0");
+      const year = d.getFullYear();
+      return `${day}.${month}.${year}`;
+    }
+
+    function formatTimeCZ(ts) {
+      const d = new Date(ts);
+      const hours = String(d.getHours()).padStart(2, "0");
+      const minutes = String(d.getMinutes()).padStart(2, "0");
+      return `${hours}:${minutes}`;
+    }
+
+    function formatCountdown(ms) {
+      const totalSec = Math.max(0, Math.ceil(ms / 1000));
+      const min = String(Math.floor(totalSec / 60)).padStart(2, "0");
+      const sec = String(totalSec % 60).padStart(2, "0");
+      return `${min}:${sec}`;
+    }
+
+    let toastTimeout = null;
+    function showToast(message, isError = false) {
+      toastEl.textContent = message;
+      toastEl.classList.toggle("error", isError);
+      toastEl.classList.remove("hidden");
+      clearTimeout(toastTimeout);
+      toastTimeout = setTimeout(() => {
+        toastEl.classList.add("hidden");
+      }, isError ? 5000 : 2800);
+    }
+
+    function createAccuracyCircleGeoJSON(lng, lat, radiusMeters, points = 48) {
+      const coords = [];
+      const earthRadius = 6378137;
+      const latRad = (lat * Math.PI) / 180;
+      const dLat = (radiusMeters / earthRadius) * (180 / Math.PI);
+      const dLng = dLat / Math.cos(latRad);
+
+      for (let i = 0; i <= points; i++) {
+        const theta = (i / points) * (2 * Math.PI);
+        coords.push([lng + dLng * Math.cos(theta), lat + dLat * Math.sin(theta)]);
+      }
+
+      return {
+        type: "FeatureCollection",
+        features: [{
+          type: "Feature",
+          geometry: { type: "Polygon", coordinates: [coords] }
+        }]
+      };
+    }
+
+    async function requestWakeLock() {
+      if ("wakeLock" in navigator && !isRouteCompleted) {
+        try {
+          wakeLock = await navigator.wakeLock.request("screen");
+        } catch (_) {
+          // Prohlížeč nebo úsporný režim nemusí WakeLock povolit – nevadí
+        }
+      }
+    }
+
+    async function releaseWakeLock() {
+      if (wakeLock) {
+        try {
+          await wakeLock.release();
+        } catch (_) {}
+        wakeLock = null;
+      }
+    }
+
+    // =========================================================
+    // 4. INICIALIZACE MAPY (MAPLIBRE + OPENFREEMAP)
+    // =========================================================
+    function ensureMapInitialized() {
+      if (map) {
+        map.resize();
+        return;
+      }
+
+      map = new maplibregl.Map({
+        container: "map",
+        style: MAP_STYLE_URL,
+        center: [15.473, 49.817], // Střed ČR před prvním GPS zaměřením
+        zoom: 7,
+        attributionControl: true
+      });
+
+      map.addControl(new maplibregl.NavigationControl({ showCompass: true }), "top-right");
+
+      map.on("dragstart", () => {
+        if (viewMode === "live") {
+          followUser = false;
+          recenterBtn.classList.remove("following");
+        }
+      });
+
+      map.on("load", () => {
+        mapLoaded = true;
+
+        // Zdroj a vrstvy pro kruh přesnosti aktuální polohy
+        map.addSource("live-accuracy", {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: [] }
+        });
+
+        map.addLayer({
+          id: "live-accuracy-fill",
+          type: "fill",
+          source: "live-accuracy",
+          paint: {
+            "fill-color": "#2563eb",
+            "fill-opacity": 0.14
+          }
+        });
+
+        map.addLayer({
+          id: "live-accuracy-outline",
+          type: "line",
+          source: "live-accuracy",
+          paint: {
+            "line-color": "#2563eb",
+            "line-width": 1.5,
+            "line-opacity": 0.45
+          }
+        });
+
+        // Zdroj a vrstvy pro zobrazení celé historické trasy
+        map.addSource("history-route", {
+          type: "geojson",
+          data: { type: "FeatureCollection", features: [] }
+        });
+
+        map.addLayer({
+          id: "history-route-line",
+          type: "line",
+          source: "history-route",
+          layout: {
+            "line-join": "round",
+            "line-cap": "round"
+          },
+          paint: {
+            "line-color": "#dc2626",
+            "line-width": 4,
+            "line-opacity": 0.85
+          }
+        });
+
+        map.addLayer({
+          id: "history-route-points",
+          type: "circle",
+          source: "history-route",
+          filter: ["==", ["geometry-type"], "Point"],
+          paint: {
+            "circle-radius": 5,
+            "circle-color": "#ffffff",
+            "circle-stroke-color": "#dc2626",
+            "circle-stroke-width": 2.5
+          }
+        });
+
+        // Kliknutí na bod v celé historické trase zobrazí datum a čas
+        map.on("click", "history-route-points", (e) => {
+          const feature = e.features && e.features[0];
+          if (!feature) return;
+          const coords = feature.geometry.coordinates.slice();
+          const { date, time, acc } = feature.properties;
+          new maplibregl.Popup({ offset: 12 })
+            .setLngLat(coords)
+            .setHTML(
+              `<strong>Historický záznam</strong><br>` +
+              `Datum: <b>${date}</b><br>` +
+              `Čas: <b>${time}</b><br>` +
+              `<span style="color:#64748b;font-size:12px;">Přesnost GPS: ±${acc} m</span>`
+            )
+            .addTo(map);
+        });
+
+        map.on("mouseenter", "history-route-points", () => {
+          map.getCanvas().style.cursor = "pointer";
+        });
+        map.on("mouseleave", "history-route-points", () => {
+          map.getCanvas().style.cursor = "";
+        });
+
+        // Vykonání čekajících akcí
+        while (pendingMapActions.length > 0) {
+          const fn = pendingMapActions.shift();
+          fn();
+        }
+      });
+    }
+
+    function runWhenMapReady(fn) {
+      ensureMapInitialized();
+      if (mapLoaded) {
+        fn();
+      } else {
+        pendingMapActions.push(fn);
+      }
+    }
+
+    // =========================================================
+    // 5. ŽIVÉ GPS SLEDOVÁNÍ A UKLÁDÁNÍ KAŽDÝCH 90 SEKUND
+    // =========================================================
+    function startLiveTracking() {
+      if (isRouteCompleted) return;
+
+      ensureMapInitialized();
+      recenterBtn.classList.remove("hidden");
+      requestWakeLock();
+
+      if (!("geolocation" in navigator)) {
+        statusDot.className = "status-dot ended";
+        statusText.textContent = "Prohlížeč nepodporuje GPS";
+        showToast("Tento prohlížeč nepodporuje zjišťování polohy.", true);
+        return;
+      }
+
+      // Spustit 1,5minutový hlídač zápisů
+      nextSaveAt = Date.now() + RECORD_INTERVAL_MS;
+      timerIntervalId = setInterval(checkAndTickRecorder, 1000);
+      checkAndTickRecorder();
+
+      // Kontinuální sledování v reálném čase
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (isRouteCompleted) return;
+
+          const lat = Number(pos.coords.latitude.toFixed(6));
+          const lng = Number(pos.coords.longitude.toFixed(6));
+          const acc = Math.round(pos.coords.accuracy || 0);
+          const now = Date.now();
+
+          latestPosition = { lat, lng, acc, t: now };
+
+          statusDot.className = "status-dot live";
+          statusText.textContent = `Živá poloha (±${acc} m)`;
+
+          updateLiveMarkerOnMap(lat, lng, acc);
+
+          // Pokud už uplynulo 90 s a čekalo se na první GPS fix, ihned uložíme
+          if (nextSaveAt !== null && Date.now() >= nextSaveAt) {
+            saveLatestPositionToFirebase();
+          }
+        },
+        (err) => {
+          if (isRouteCompleted) return;
+          statusDot.className = "status-dot searching";
+          if (err.code === err.PERMISSION_DENIED) {
+            statusText.textContent = "Poloha zakázána";
+            showToast("Povolte prosím přístup k poloze v prohlížeči.", true);
+          } else {
+            statusText.textContent = "Hledám signál GPS…";
+          }
+        },
+        {
+          enableHighAccuracy: true,
+          maximumAge: 0, // Vždy vyžadovat čerstvou polohu v reálném čase
+          timeout: 20000
+        }
+      );
+    }
+
+    function stopLiveTracking() {
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      if (timerIntervalId !== null) {
+        clearInterval(timerIntervalId);
+        timerIntervalId = null;
+      }
+      releaseWakeLock();
+
+      if (liveMarker) {
+        liveMarker.remove();
+        liveMarker = null;
+      }
+      if (map && mapLoaded && map.getSource("live-accuracy")) {
+        map.getSource("live-accuracy").setData({ type: "FeatureCollection", features: [] });
+      }
+      recenterBtn.classList.add("hidden");
+    }
+
+    function updateLiveMarkerOnMap(lat, lng, acc) {
+      runWhenMapReady(() => {
+        if (isRouteCompleted) return;
+
+        if (!liveMarker) {
+          const el = document.createElement("div");
+          el.className = "live-marker";
+          liveMarker = new maplibregl.Marker({ element: el })
+            .setLngLat([lng, lat])
+            .addTo(map);
+        } else {
+          liveMarker.setLngLat([lng, lat]);
+        }
+
+        const accSource = map.getSource("live-accuracy");
+        if (accSource) {
+          accSource.setData(createAccuracyCircleGeoJSON(lng, lat, Math.min(acc, 500)));
+        }
+
+        if (viewMode === "live" && followUser) {
+          if (!firstFixCentered) {
+            map.jumpTo({ center: [lng, lat], zoom: 16 });
+            firstFixCentered = true;
+          } else {
+            map.easeTo({ center: [lng, lat], duration: 700 });
+          }
+        }
+      });
+    }
+
+    function checkAndTickRecorder() {
+      if (isRouteCompleted || nextSaveAt === null) return;
+
+      const remaining = nextSaveAt - Date.now();
+      if (remaining <= 0) {
+        if (latestPosition) {
+          saveLatestPositionToFirebase();
+        } else {
+          timerBadge.textContent = "Čekám na GPS…";
+        }
+      } else {
+        timerBadge.textContent = `Další zápis: ${formatCountdown(remaining)}`;
+      }
+    }
+
+    async function saveLatestPositionToFirebase() {
+      if (isRouteCompleted || isSaving || !latestPosition) return;
+      isSaving = true;
+      timerBadge.textContent = "Ukládám…";
+
+      const record = {
+        lat: latestPosition.lat,
+        lng: latestPosition.lng,
+        acc: latestPosition.acc,
+        t: Date.now()
+      };
+
+      try {
+        await db.ref("history").push(record);
+        nextSaveAt = Date.now() + RECORD_INTERVAL_MS;
+        timerBadge.textContent = `Další zápis: ${formatCountdown(RECORD_INTERVAL_MS)}`;
+        showToast(`Poloha uložena (${formatTimeCZ(record.t)})`);
+      } catch (err) {
+        console.error("Chyba zápisu do Firebase:", err);
+        // Zkusí znovu za 15 sekund při výpadku signálu
+        nextSaveAt = Date.now() + 15000;
+        timerBadge.textContent = "Chyba DB (opakování…)";
+        showToast("Nepodařilo se uložit do databáze. Zkontrolujte připojení nebo pravidla Firebase.", true);
+      } finally {
+        isSaving = false;
+      }
+    }
+
+    // Při návratu na záložku ihned zkontrolovat časovač a obnovit WakeLock
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && !isRouteCompleted) {
+        requestWakeLock();
+        checkAndTickRecorder();
+      }
+    });
+
+    // =========================================================
+    // 6. HISTORIE POLOHY Z DATABÁZE
+    // =========================================================
+    async function openHistoryDrawer() {
+      historyDrawerBackdrop.classList.remove("hidden");
+      await loadHistoryFromFirebase();
+    }
+
+    function closeHistoryDrawer() {
+      historyDrawerBackdrop.classList.add("hidden");
+    }
+
+    async function loadHistoryFromFirebase() {
+      historyCount.textContent = "Načítám z databáze…";
+      historyList.innerHTML = `<div class="empty-state">Načítám záznamy z databáze…</div>`;
+      showFullRouteBtn.classList.add("hidden");
+
+      try {
+        const snapshot = await db.ref("history").once("value");
+        const data = snapshot.val();
+
+        if (!data) {
+          cachedHistory = [];
+          historyCount.textContent = "0 záznamů";
+          historyList.innerHTML = `<div class="empty-state">Zatím nejsou uloženy žádné záznamy polohy.<br>První záznam se uloží po 1 minutě a 30 sekundách od spuštění.</div>`;
+          return;
+        }
+
+        // Převod na pole a seřazení od nejnovějšího
+        cachedHistory = Object.entries(data)
+          .map(([id, item]) => ({
+            id,
+            lat: Number(item.lat),
+            lng: Number(item.lng),
+            acc: Number(item.acc || 0),
+            t: Number(item.t)
+          }))
+          .filter((r) => !Number.isNaN(r.lat) && !Number.isNaN(r.lng) && !Number.isNaN(r.t))
+          .sort((a, b) => b.t - a.t);
+
+        historyCount.textContent = `Celkem záznamů: ${cachedHistory.length}`;
+
+        if (cachedHistory.length >= 2) {
+          showFullRouteBtn.classList.remove("hidden");
+        }
+
+        renderHistoryList();
+      } catch (err) {
+        console.error("Chyba čtení historie:", err);
+        historyCount.textContent = "Chyba načtení";
+        historyList.innerHTML = `<div class="empty-state" style="color:#b91c1c;">Nepodařilo se načíst historii z Firebase.<br>Zkontrolujte připojení a pravidla přístupu (Rules) v Realtime Database.</div>`;
+      }
+    }
+
+    function renderHistoryList() {
+      historyList.innerHTML = "";
+      const fragment = document.createDocumentFragment();
+
+      cachedHistory.forEach((rec) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "history-item" + (rec.id === selectedHistoryId ? " active" : "");
+
+        const dateStr = formatDateCZ(rec.t);
+        const timeStr = formatTimeCZ(rec.t);
+
+        btn.innerHTML = `
+          <div class="history-datetime">
+            <span class="history-date">${dateStr}</span>
+            <span class="history-time">${timeStr}</span>
+          </div>
+          <div class="history-coords">
+            ${rec.lat.toFixed(5)}, ${rec.lng.toFixed(5)}<br>
+            přesnost GPS: ±${rec.acc} m
+          </div>
+        `;
+
+        btn.addEventListener("click", () => {
+          showSingleHistoryPoint(rec);
+        });
+
+        fragment.appendChild(btn);
+      });
+
+      historyList.appendChild(fragment);
+    }
+
+    function clearHistoryOverlays() {
+      if (historyMarker) {
+        historyMarker.remove();
+        historyMarker = null;
+      }
+      if (historyPopup) {
+        historyPopup.remove();
+        historyPopup = null;
+      }
+      if (map && mapLoaded && map.getSource("history-route")) {
+        map.getSource("history-route").setData({ type: "FeatureCollection", features: [] });
+      }
+    }
+
+    function showSingleHistoryPoint(rec) {
+      selectedHistoryId = rec.id;
+      viewMode = "history";
+      closeHistoryDrawer();
+
+      // V režimu ukončené trasy dočasně skryjeme informační kartu, aby byla vidět historická mapa
+      if (isRouteCompleted) {
+        completedScreen.classList.add("hidden");
+      }
+
+      const dateStr = formatDateCZ(rec.t);
+      const timeStr = formatTimeCZ(rec.t);
+
+      historyBannerTitle.textContent = "Historická poloha z databáze";
+      historyBannerDetail.textContent = `${dateStr} v ${timeStr}`;
+      exitHistoryMapBtn.textContent = isRouteCompleted ? "Zavřít mapu" : "Zpět na živou polohu";
+      historyBanner.classList.remove("hidden");
+
+      runWhenMapReady(() => {
+        clearHistoryOverlays();
+
+        const el = document.createElement("div");
+        el.className = "history-marker";
+
+        historyPopup = new maplibregl.Popup({ offset: 22, closeOnClick: false }).setHTML(
+          `<strong>Uložená poloha</strong><br>` +
+          `Datum: <b>${dateStr}</b><br>` +
+          `Čas: <b>${timeStr}</b><br>` +
+          `<span style="color:#64748b;font-size:12px;">${rec.lat.toFixed(6)}, ${rec.lng.toFixed(6)} (přesnost ±${rec.acc} m)</span>`
+        );
+
+        historyMarker = new maplibregl.Marker({ element: el, anchor: "bottom" })
+          .setLngLat([rec.lng, rec.lat])
+          .setPopup(historyPopup)
+          .addTo(map);
+
+        historyMarker.togglePopup();
+        map.flyTo({ center: [rec.lng, rec.lat], zoom: 16, essential: true });
+      });
+    }
+
+    function showFullHistoryRoute() {
+      if (cachedHistory.length < 2) return;
+      selectedHistoryId = null;
+      viewMode = "history";
+      closeHistoryDrawer();
+
+      if (isRouteCompleted) {
+        completedScreen.classList.add("hidden");
+      }
+
+      // Chronologické pořadí pro vykreslení čáry od začátku do konce
+      const chronological = [...cachedHistory].reverse();
+      const first = chronological[0];
+      const last = chronological[chronological.length - 1];
+
+      historyBannerTitle.textContent = `Celá historie trasy (${chronological.length} bodů)`;
+      historyBannerDetail.textContent = `${formatDateCZ(first.t)} ${formatTimeCZ(first.t)} → ${formatDateCZ(last.t)} ${formatTimeCZ(last.t)}`;
+      exitHistoryMapBtn.textContent = isRouteCompleted ? "Zavřít mapu" : "Zpět na živou polohu";
+      historyBanner.classList.remove("hidden");
+
+      runWhenMapReady(() => {
+        clearHistoryOverlays();
+
+        const lineCoords = chronological.map((r) => [r.lng, r.lat]);
+        const features = [
+          {
+            type: "Feature",
+            geometry: { type: "LineString", coordinates: lineCoords },
+            properties: {}
+          },
+          ...chronological.map((r) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [r.lng, r.lat] },
+            properties: {
+              date: formatDateCZ(r.t),
+              time: formatTimeCZ(r.t),
+              acc: r.acc
+            }
+          }))
+        ];
+
+        map.getSource("history-route").setData({
+          type: "FeatureCollection",
+          features
+        });
+
+        const bounds = new maplibregl.LngLatBounds();
+        lineCoords.forEach((c) => bounds.extend(c));
+        map.fitBounds(bounds, { padding: { top: 80, bottom: 50, left: 40, right: 40 }, maxZoom: 16 });
+      });
+    }
+
+    function exitHistoryView() {
+      selectedHistoryId = null;
+      historyBanner.classList.add("hidden");
+      clearHistoryOverlays();
+
+      if (isRouteCompleted) {
+        completedScreen.classList.remove("hidden");
+      } else {
+        viewMode = "live";
+        followUser = true;
+        recenterBtn.classList.add("following");
+        if (latestPosition && map) {
+          map.flyTo({ center: [latestPosition.lng, latestPosition.lat], zoom: 16 });
+        }
+      }
+    }
+
+    // =========================================================
+    // 7. UKONČENÍ LOGISTICKÉ TRASY
+    // =========================================================
+    function enterCompletedState(completedAt) {
+      isRouteCompleted = true;
+      completedAtTimestamp = completedAt || Date.now();
+
+      stopLiveTracking();
+      clearHistoryOverlays();
+      historyBanner.classList.add("hidden");
+
+      statusDot.className = "status-dot ended";
+      statusText.textContent = "Zásilky doručeny ✅";
+      timerBadge.textContent = "Děkujeme a těšíme se na příště!";
+
+      completedTimeInfo.textContent = `Doručeno: ${formatDateCZ(completedAtTimestamp)} v ${formatTimeCZ(completedAtTimestamp)}`;
+      completedScreen.classList.remove("hidden");
+
+      // Skrýt tlačítko dokončení, nechat jen přístup k historii
+      finishRouteBtn.classList.add("hidden");
+    }
+
+    async function confirmCompleteRoute() {
+      confirmFinishBtn.disabled = true;
+      confirmFinishBtn.textContent = "Ukládám…";
+
+      try {
+        const completedAt = Date.now();
+        await db.ref("routeStatus").set({
+          completed: true,
+          completedAt: completedAt
+        });
+        confirmModalBackdrop.classList.add("hidden");
+        enterCompletedState(completedAt);
+        showToast("Logistická trasa byla úspěšně uzavřena.");
+      } catch (err) {
+        console.error("Chyba při ukončení trasy:", err);
+        showToast("Nepodařilo se zapsat stav ukončení do databáze.", true);
+      } finally {
+        confirmFinishBtn.disabled = false;
+        confirmFinishBtn.textContent = "Ano, dokončit";
+      }
+    }
+
+    // =========================================================
+    // 8. UDÁLOSTI TLAČÍTEK
+    // =========================================================
+    openHistoryBtn.addEventListener("click", openHistoryDrawer);
+    completedHistoryBtn.addEventListener("click", openHistoryDrawer);
+    closeHistoryBtn.addEventListener("click", closeHistoryDrawer);
+    refreshHistoryBtn.addEventListener("click", loadHistoryFromFirebase);
+    showFullRouteBtn.addEventListener("click", showFullHistoryRoute);
+    exitHistoryMapBtn.addEventListener("click", exitHistoryView);
+
+    historyDrawerBackdrop.addEventListener("click", (e) => {
+      if (e.target === historyDrawerBackdrop) closeHistoryDrawer();
+    });
+
+    recenterBtn.addEventListener("click", () => {
+      if (!latestPosition || !map) return;
+      viewMode = "live";
+      followUser = true;
+      recenterBtn.classList.add("following");
+      historyBanner.classList.add("hidden");
+      clearHistoryOverlays();
+      map.flyTo({ center: [latestPosition.lng, latestPosition.lat], zoom: 16 });
+    });
+
+    finishRouteBtn.addEventListener("click", () => {
+      confirmModalBackdrop.classList.remove("hidden");
+    });
+
+    cancelFinishBtn.addEventListener("click", () => {
+      confirmModalBackdrop.classList.add("hidden");
+    });
+
+    confirmModalBackdrop.addEventListener("click", (e) => {
+      if (e.target === confirmModalBackdrop) confirmModalBackdrop.classList.add("hidden");
+    });
+
+    confirmFinishBtn.addEventListener("click", confirmCompleteRoute);
+
+    // =========================================================
+    // 9. START APLIKACE (NEJPRVE KONTROLA STAVU V DATABÁZI)
+    // =========================================================
+    async function initApp() {
+      try {
+        const snap = await db.ref("routeStatus").once("value");
+        const status = snap.val();
+
+        if (status && status.completed === true) {
+          // Trasa už je uzavřená – nespouští se GPS, žádný časovač ani živá mapa
+          enterCompletedState(status.completedAt);
+        } else {
+          // Aktivní trasa – spustí se živá mapa, GPS a 1,5min záznam
+          startLiveTracking();
+
+          // Hlídání vzdáleného uzavření (např. z jiného zařízení)
+          db.ref("routeStatus").on("value", (liveSnap) => {
+            const val = liveSnap.val();
+            if (val && val.completed === true && !isRouteCompleted) {
+              enterCompletedState(val.completedAt);
+            }
+          });
+        }
+      } catch (err) {
+        console.error("Chyba při inicializaci Firebase:", err);
+        showToast("Chyba připojení k Firebase databázi. Zkontrolujte Rules.", true);
+        // Spustí se mapa alespoň lokálně, uživatel vidí varování
+        startLiveTracking();
+      } finally {
+        loadingOverlay.classList.add("hidden");
+      }
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
